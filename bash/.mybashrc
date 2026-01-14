@@ -82,13 +82,79 @@ if command -v kubectl >/dev/null 2>&1; then
   kctxs() { kubectl config get-contexts; }
 fi
 
-# fzf-powered history/file pickers (used only if fzf exists)
+# --- fzf-powered history/file pickers (bash) ---
+# Shows timestamps in fzf, but inserts/prints commands WITHOUT timestamps
+# De-duplicates history (keeps newest occurrence)
+# Works on older bash (no `fc -t`)
+# Requires: fzf
+# Optional: fd (faster file listing)
+
 if command -v fzf >/dev/null 2>&1; then
-  fh() { local sel; sel="$(history | sed 's/^[[:space:]]*[0-9]\+[[:space:]]*//' \
-        | fzf --height 40% --reverse --tac)"; [ -n "$sel" ] && printf '%s\n' "$sel"; }
-  fe() { local f; f="$(fzf --height 40% --reverse)"; [ -n "$f" ] && "${EDITOR:-vim}" "$f"; }
-  # Ctrl-R replacement (bind if desired):
-  # bind -x '"\C-r": "READLINE_LINE=$(history | sed \"s/^[[:space:]]*[0-9]\+[[:space:]]*//\" | fzf --tac --reverse); READLINE_POINT=${#READLINE_LINE}"'
+
+  # History source WITH timestamps, de-duplicated (newest wins)
+  __fzf_history_source() {
+    (HISTTIMEFORMAT='%F %T  ' builtin history) \
+      | sed 's/^[[:space:]]*[0-9]\+[[:space:]]*//' \
+      | awk '
+          {
+            line = $0
+            cmd = line
+            sub(/^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]+[0-9]{2}:[0-9]{2}:[0-9]{2}[[:space:]]+/, "", cmd)
+            if (!seen[cmd]++) {
+              print line
+            }
+          }
+        '
+  }
+
+  # Strip leading "YYYY-MM-DD HH:MM:SS  " timestamp if present
+  __fzf_strip_timestamp() {
+    sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]+[0-9]{2}:[0-9]{2}:[0-9]{2}[[:space:]]+//'
+  }
+
+  # Fuzzy history: prints selected command (timestamp shown, stripped on output)
+  fh() {
+    local sel
+    sel="$(
+      __fzf_history_source \
+        | fzf --height 40% --reverse --prompt='history> ' --tiebreak=index
+    )" || return
+    [[ -n "$sel" ]] || return
+    printf '%s\n' "$sel" | __fzf_strip_timestamp
+  }
+
+  # Ctrl-R: fzf history search that inserts command WITHOUT timestamp
+  __fzf_history_widget() {
+    local sel
+    sel="$(
+      __fzf_history_source \
+        | fzf --height 40% --reverse --prompt='history> ' --tiebreak=index
+    )" || return
+    [[ -n "$sel" ]] || return
+    sel="$(printf '%s\n' "$sel" | __fzf_strip_timestamp)"
+    READLINE_LINE="$sel"
+    READLINE_POINT="${#READLINE_LINE}"
+  }
+  bind -x '"\C-r": __fzf_history_widget'
+
+  # Fuzzy edit: pick a file and open in $EDITOR (defaults to vim)
+  fe() {
+    local f
+    if command -v fd >/dev/null 2>&1; then
+      f="$(
+        fd --type f --hidden --follow --exclude .git 2>/dev/null \
+          | fzf --height 40% --reverse --prompt='file> '
+      )"
+    else
+      f="$(
+        find . -type f -not -path '*/.git/*' 2>/dev/null \
+          | sed 's|^\./||' \
+          | fzf --height 40% --reverse --prompt='file> '
+      )"
+    fi
+    [[ -n "$f" ]] && "${EDITOR:-vim}" "$f"
+  }
+
 fi
 
 # Global array to hold names of loaded function files
